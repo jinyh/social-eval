@@ -17,6 +17,7 @@
 6. [编辑、专家与管理员操作手册 v1.1](operator-guide-v1.1.md)
 7. [业务全流程 v1.3](business-process-v1.3.md)
 8. [按角色划分的用户手册](../user-manuals/README.md)
+9. [底线检查框架线实施计划 v1.0](integrity-check-implementation-plan-v1.0.md)
 
 ## 已冻结边界
 
@@ -44,3 +45,5 @@
 3. 接入五轴、四模型分歧与一份智能综合摘要；
 4. 编辑工作台与管理员配置；
 5. 本地验证、云端预发布和按编辑单元启用。
+6. AI 滥用底线检查门禁（独立框架线，见
+   [实施计划 v1.0](integrity-check-implementation-plan-v1.0.md)，待执行）。
