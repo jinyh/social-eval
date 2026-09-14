@@ -4,10 +4,18 @@ import openai
 from pydantic import ValidationError
 
 from src.evaluation.providers.base import BaseProvider
-from src.evaluation.providers.utils import extract_json, normalize_json_keys
+from src.evaluation.providers.utils import (
+    extract_json,
+    is_provider_auth_error,
+    normalize_json_keys,
+)
 from src.evaluation.schemas import DimensionResult
 from src.core.config import settings
-from src.core.exceptions import ProviderCallError, ProviderResponseValidationError
+from src.core.exceptions import (
+    ProviderAuthError,
+    ProviderCallError,
+    ProviderResponseValidationError,
+)
 
 
 class DashScopeProvider(BaseProvider):
@@ -79,6 +87,8 @@ class DashScopeProvider(BaseProvider):
         except ProviderCallError:
             raise
         except Exception as e:
+            if is_provider_auth_error(e):
+                raise ProviderAuthError(self.model_name, str(e)) from e
             raise ProviderCallError(self.model_name, str(e)) from e
 
     async def evaluate_dimension(self, prompt: str) -> DimensionResult:

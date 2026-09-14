@@ -39,6 +39,7 @@ class Settings(BaseSettings):
     smtp_ssl: bool = False
     smtp_timeout: float = 10.0
     email_enabled: bool = False
+    operations_alert_recipients: str = ""
     max_concurrent_models: int = 3
     default_std_threshold: float = 5.0
     allowed_origins: str = ""

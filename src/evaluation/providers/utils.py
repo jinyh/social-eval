@@ -42,3 +42,21 @@ def normalize_json_keys(data):
     if isinstance(data, list):
         return [normalize_json_keys(item) for item in data]
     return data
+
+
+def is_provider_auth_error(exc: BaseException) -> bool:
+    """判断异常是否为模型供应商认证/凭据失败（401 / invalid_api_key）。
+
+    openai SDK 对 401 抛 AuthenticationError（带 status_code=401），其字符串
+    形如 "Error code: 401 - {...'code': 'invalid_api_key'...}"。这里同时按
+    status_code 和字符串特征判断，避免硬依赖具体 SDK 异常类型。
+    """
+    if getattr(exc, "status_code", None) == 401:
+        return True
+    message = str(exc).lower()
+    return (
+        "invalid_api_key" in message
+        or "incorrect api key" in message
+        or "invalid api key" in message
+        or "error code: 401" in message
+    )

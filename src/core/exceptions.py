@@ -50,6 +50,14 @@ class ProviderTimeoutError(ProviderCallError):
         self.timeout = timeout
 
 
+class ProviderAuthError(ProviderCallError):
+    """模型供应商凭据失败（401 / invalid_api_key）。
+
+    通常意味着 API Key 过期、被吊销或欠费，需要运维介入更换密钥，
+    而非论文内容或模型行为问题。与同步任务层的运维告警配合使用。
+    """
+
+
 class AuthError(SocialEvalError):
     pass
 

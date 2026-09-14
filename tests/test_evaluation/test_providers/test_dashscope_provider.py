@@ -2,9 +2,78 @@ from types import SimpleNamespace
 
 import pytest
 
-from src.core.exceptions import ProviderCallError, ProviderResponseValidationError
+from src.core.exceptions import (
+    ProviderAuthError,
+    ProviderCallError,
+    ProviderResponseValidationError,
+)
 from src.evaluation.providers import dashscope_provider
 from src.evaluation.providers.dashscope_provider import DashScopeProvider
+
+
+class _AuthError(Exception):
+    """模拟 openai.AuthenticationError：带 status_code=401 与 invalid_api_key 文本。"""
+
+    status_code = 401
+
+    def __init__(self):
+        super().__init__(
+            "Error code: 401 - {'error': {'message': 'Incorrect API key provided.', "
+            "'type': 'invalid_request_error', 'code': 'invalid_api_key'}}"
+        )
+
+
+class _ServerError(Exception):
+    """模拟非认证类供应商错误（500）。"""
+
+    status_code = 500
+
+    def __init__(self):
+        super().__init__("Error code: 500 - internal server error")
+
+
+class _RaisingCompletions:
+    def __init__(self, exc):
+        self._exc = exc
+
+    async def create(self, **kwargs):
+        raise self._exc
+
+
+def _raising_client(exc):
+    return SimpleNamespace(
+        chat=SimpleNamespace(completions=_RaisingCompletions(exc)),
+    )
+
+
+@pytest.mark.asyncio
+async def test_auth_failure_raises_provider_auth_error(monkeypatch):
+    """401/invalid_api_key 必须抛 ProviderAuthError，供任务层触发运维告警。"""
+    monkeypatch.setattr(
+        dashscope_provider.openai,
+        "AsyncOpenAI",
+        lambda **kwargs: _raising_client(_AuthError()),
+    )
+    provider = DashScopeProvider("glm-5.2")
+
+    with pytest.raises(ProviderAuthError):
+        await provider.generate_json_response("prompt")
+
+
+@pytest.mark.asyncio
+async def test_non_auth_server_error_stays_provider_call_error(monkeypatch):
+    """非认证类错误（500）仍抛通用 ProviderCallError，不误判为凭据失效。"""
+    monkeypatch.setattr(
+        dashscope_provider.openai,
+        "AsyncOpenAI",
+        lambda **kwargs: _raising_client(_ServerError()),
+    )
+    provider = DashScopeProvider("glm-5.2")
+
+    with pytest.raises(ProviderCallError) as exc_info:
+        await provider.generate_json_response("prompt")
+
+    assert not isinstance(exc_info.value, ProviderAuthError)
 
 
 class _FakeCompletions:
