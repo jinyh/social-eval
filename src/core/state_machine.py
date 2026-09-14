@@ -6,6 +6,10 @@ ALLOWED_TASK_TRANSITIONS = {
     "processing": {"completed", "reviewing", "recovering", "closed"},
     "reviewing": {"completed", "recovering", "closed"},
     "recovering": {"processing", "closed"},
+    # 编辑预审 precheck 阶段失败会把任务直接置为 "failed"
+    # （见 src/editorial/workflow.py），必须允许管理员 retry 重新入队，
+    # 否则 retry 端点对 failed 任务会因非法转换而 500。
+    "failed": {"processing", "closed"},
     "completed": {"reviewing", "closed"},
     "closed": set(),
 }
