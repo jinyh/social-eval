@@ -45,3 +45,53 @@ def test_dimension_result_model():
     )
     assert result.dimension == "problem_originality"
     assert result.score == 85
+
+
+@pytest.mark.asyncio
+async def test_aclose_awaits_async_client_close():
+    """aclose 应 await openai.AsyncOpenAI 风格的协程 close()。"""
+    closed: list[bool] = []
+
+    class _FakeAsyncClient:
+        async def close(self):
+            closed.append(True)
+
+    provider = MockProvider()
+    provider._client = _FakeAsyncClient()
+    await provider.aclose()
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
+async def test_aclose_handles_sync_close():
+    """close() 非协程时也应被调用（兼容同步客户端）。"""
+    closed: list[bool] = []
+
+    class _SyncClient:
+        def close(self):
+            closed.append(True)
+
+    provider = MockProvider()
+    provider._client = _SyncClient()
+    await provider.aclose()
+    assert closed == [True]
+
+
+@pytest.mark.asyncio
+async def test_aclose_noop_without_client():
+    """无 _client 时 aclose 为安全空操作。"""
+    provider = MockProvider()
+    await provider.aclose()  # 不应抛错
+
+
+@pytest.mark.asyncio
+async def test_aclose_swallows_close_error():
+    """关闭异常被吞掉，不向流水线传播。"""
+
+    class _BadClient:
+        async def close(self):
+            raise RuntimeError("boom")
+
+    provider = MockProvider()
+    provider._client = _BadClient()
+    await provider.aclose()  # 不应抛错

@@ -129,7 +129,16 @@ async def run_editorial_pipeline(
 
     policy = resolve_submission_policy(db, submission)
     provider_names = json.loads(task.provider_names or "[]")
-    providers = provider_factory(provider_names)
+    # 登记本流水线创建的全部 provider，结束时在事件循环内统一关闭，
+    # 避免 asyncio.run() 关闭循环后客户端 GC 触发 "Event loop is closed" 噪声。
+    _created_providers: list = []
+
+    def _tracking_factory(names):
+        created = provider_factory(names)
+        _created_providers.extend(created)
+        return created
+
+    providers = _tracking_factory(provider_names)
     if not providers:
         raise ValueError("未配置评价模型")
     framework = load_framework(task.framework_path or resolve_framework_path())
@@ -217,7 +226,7 @@ async def run_editorial_pipeline(
             try:
                 ai_config = load_anonymization_config()
                 anonymization_model = str(ai_config["model_name"])
-                anonymization_providers = provider_factory([anonymization_model])
+                anonymization_providers = _tracking_factory([anonymization_model])
                 if not anonymization_providers:
                     raise ValueError("未配置匿名检测模型")
                 outcome = await run_ai_anonymization(
@@ -434,7 +443,7 @@ async def run_editorial_pipeline(
         if position is None:
             position_providers = resolve_position_providers(
                 providers,
-                provider_factory,
+                _tracking_factory,
             )
             for slot in (1, 2):
                 set_work_status(
@@ -521,7 +530,7 @@ async def run_editorial_pipeline(
             db.commit()
             synthesis_model_name = policy.opinion.get("synthesis_model")
             synthesis_providers = (
-                provider_factory([synthesis_model_name])
+                _tracking_factory([synthesis_model_name])
                 if synthesis_model_name
                 else []
             ) or providers
@@ -578,3 +587,12 @@ async def run_editorial_pipeline(
         db.add(submission)
         db.commit()
         raise
+    finally:
+        # 在事件循环关闭前关闭本流水线创建的 provider 客户端（去重，
+        # 因 synthesis/position 可能复用主 provider 实例）。
+        _seen_provider_ids: set = set()
+        for provider in _created_providers:
+            if id(provider) in _seen_provider_ids:
+                continue
+            _seen_provider_ids.add(id(provider))
+            await provider.aclose()
