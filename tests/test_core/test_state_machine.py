@@ -6,7 +6,10 @@
 
 import pytest
 
-from src.core.state_machine import ALLOWED_TASK_TRANSITIONS, ensure_valid_task_transition
+from src.core.state_machine import (
+    ALLOWED_TASK_TRANSITIONS,
+    ensure_valid_task_transition,
+)
 
 
 @pytest.mark.parametrize(
@@ -48,6 +51,6 @@ def test_same_status_is_noop() -> None:
 
 
 def test_failed_is_registered_state() -> None:
-    """"failed" 必须是已登记状态，且允许回到 processing 供 retry 使用。"""
+    """ "failed" 必须是已登记状态，且允许回到 processing 供 retry 使用。"""
     assert "failed" in ALLOWED_TASK_TRANSITIONS
     assert "processing" in ALLOWED_TASK_TRANSITIONS["failed"]
