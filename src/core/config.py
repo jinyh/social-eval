@@ -61,6 +61,9 @@ class Settings(BaseSettings):
     retention_audit_days: int = 3 * 365
     admin_mfa_required: bool = False
     editorial_ai_anonymization_enabled: bool = True
+    editorial_precheck_model: str = "qwen3.7-max-2026-06-08"
+    editorial_journal_fit_model: str = "qwen3.7-max-2026-06-08"
+    editorial_default_synthesis_model: str = "qwen3.7-max-2026-06-08"
 
     model_config = SettingsConfigDict(
         env_file=".env",

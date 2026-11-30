@@ -7,6 +7,8 @@ from sqlalchemy.orm import Session
 
 from src.core.config import settings
 from src.core.email import send_editorial_event_email
+from src.core.exceptions import ProviderAuthError
+from src.core.ops_alert import send_operations_alert
 from src.core.time import utc_now
 from src.editorial.ai_anonymization import (
     AIAnonymizationOutcome,
@@ -18,7 +20,11 @@ from src.editorial.decision import band_for_score, build_recommendation
 from src.editorial.fit import evaluate_journal_fit
 from src.editorial.formal_check import evaluate_formal_completeness
 from src.editorial.opinions import generate_editorial_opinions
-from src.editorial.policy import EditorialPolicy, resolve_submission_policy
+from src.editorial.policy import (
+    EditorialPolicy,
+    resolve_editorial_auxiliary_models,
+    resolve_submission_policy,
+)
 from src.editorial.presentation import build_six_dimension_summary
 from src.editorial.position import resolve_position_providers, run_position_assessment
 from src.editorial.reporting import generate_editorial_report
@@ -107,6 +113,120 @@ def _notify_responsible(
         )
 
 
+def _resolve_stage_provider(
+    stage: str,
+    model_name: str,
+    provider_map: dict[str, object],
+    factory,
+):
+    """按显式模型名解析辅助阶段 provider，同模型名优先复用既有实例。"""
+
+    if not model_name:
+        raise ValueError(f"编辑阶段 {stage} 未配置有效模型")
+    existing = provider_map.get(model_name)
+    if existing is not None:
+        return existing
+    created = factory([model_name])
+    if not created:
+        raise ValueError(f"无法构造编辑阶段 {stage} 模型：{model_name}")
+    provider_map[model_name] = created[0]
+    return created[0]
+
+
+def _has_complete_six_dimension_results(
+    db: Session,
+    task: EvaluationTask,
+    paper: Paper,
+    framework,
+    provider_names: list[str],
+) -> bool:
+    """校验已完成六维任务的终轮评分、可靠性与综合汇总是否完整。"""
+
+    expected_dims = {dimension.key for dimension in framework.dimensions}
+    expected_models = set(provider_names)
+    if not expected_dims or not expected_models or not paper.aggregate_result:
+        return False
+    final_round = task.final_round or (2 if task.cross_review_enabled else 1)
+    score_rows = (
+        db.query(DimensionScore.dimension_key, DimensionScore.model_name)
+        .filter(
+            DimensionScore.task_id == task.id,
+            DimensionScore.round_number == final_round,
+        )
+        .all()
+    )
+    actual_slots = {(row[0], row[1]) for row in score_rows}
+    expected_slots = {
+        (dim, model) for dim in expected_dims for model in expected_models
+    }
+    if not expected_slots.issubset(actual_slots):
+        return False
+    rel_rows = (
+        db.query(ReliabilityResult.dimension_key)
+        .filter(
+            ReliabilityResult.task_id == task.id,
+            ReliabilityResult.round_number == final_round,
+        )
+        .all()
+    )
+    actual_rel_dims = {row[0] for row in rel_rows}
+    return expected_dims.issubset(actual_rel_dims)
+
+
+def _record_stage_failure(
+    db: Session,
+    *,
+    task_id: str,
+    submission_id: str,
+    unit_keys: list[str],
+    stage: str,
+    exc: Exception,
+    mark_task_failed: bool = False,
+) -> bool:
+    """回滚可能失效的事务，统一落库失败工作单元、任务诊断信息并发送症状告警。
+
+    返回 True 表示稿件已撤稿，调用方应直接返回 withdrawn 而不覆写状态。
+    """
+
+    db.rollback()
+    submission = db.get(EditorialSubmission, submission_id)
+    if submission is not None and submission.status == "withdrawn":
+        return True
+    task = db.get(EvaluationTask, task_id)
+    detail = str(exc)[:1000]
+    if task is not None:
+        for unit_key in unit_keys:
+            set_work_status(
+                db,
+                task.id,
+                unit_key,
+                "failed",
+                failure_detail=detail,
+                commit=False,
+            )
+        task.failure_stage = stage
+        task.failure_detail = detail
+        if mark_task_failed and task.status != "completed":
+            task.status = "failed"
+        db.add(task)
+    if submission is not None:
+        submission.status = "recovering"
+        submission.recommendation_state = "withheld"
+        _notify_responsible(db, submission, "editorial_review_failed")
+        db.add(submission)
+    db.commit()
+
+    if not isinstance(exc, ProviderAuthError):
+        send_operations_alert(
+            f"编辑预审阶段中断（{stage}）",
+            f"投稿 {submission_id}（任务 {task_id}）在 {stage} 阶段执行失败"
+            f"（{type(exc).__name__}），已置为 recovering 并扣留建议。"
+            "请登录后台核查失败工作单元与调用审计记录。",
+            throttle_key=f"editorial_stage_failed:{stage}",
+        )
+    return False
+
+
 async def run_editorial_pipeline(
     submission_id: str,
     db: Session,
@@ -128,6 +248,7 @@ async def run_editorial_pipeline(
         raise ValueError("编辑投稿所需数据不完整")
 
     policy = resolve_submission_policy(db, submission)
+    auxiliary_models = resolve_editorial_auxiliary_models(policy)
     provider_names = json.loads(task.provider_names or "[]")
     # 登记本流水线创建的全部 provider，结束时在事件循环内统一关闭，
     # 避免 asyncio.run() 关闭循环后客户端 GC 触发 "Event loop is closed" 噪声。
@@ -141,6 +262,7 @@ async def run_editorial_pipeline(
     providers = _tracking_factory(provider_names)
     if not providers:
         raise ValueError("未配置评价模型")
+    provider_map = {provider.model_name: provider for provider in providers}
     framework = load_framework(task.framework_path or resolve_framework_path())
     plan_evaluation_work(
         db,
@@ -152,7 +274,13 @@ async def run_editorial_pipeline(
         include_editorial=True,
     )
 
+    active_stage = "initialization"
+    active_unit_keys: list[str] = []
+    mark_task_failed_on_error = False
+
     try:
+        active_stage = "anonymization"
+        active_unit_keys = ["anonymization"]
         document = (
             db.query(EditorialDocument)
             .filter(
@@ -300,9 +428,7 @@ async def run_editorial_pipeline(
                     "requires_confirmation": outcome.requires_manual_review,
                     "auto_confirmed": not outcome.requires_manual_review,
                     "confirmed_by_model": (
-                        "AI 模型"
-                        if not outcome.requires_manual_review
-                        else None
+                        "AI 模型" if not outcome.requires_manual_review else None
                     ),
                     "confirmed_at": (
                         utc_now().isoformat()
@@ -333,6 +459,8 @@ async def run_editorial_pipeline(
             return {"status": submission.status}
 
         anonymized_text = Path(document.file_path).read_text(encoding="utf-8")
+        active_stage = "formal_check"
+        active_unit_keys = ["formal_check"]
         if submission.formal_check_result is None:
             set_work_status(db, task.id, "formal_check", "running")
             submission.status = "formal_check"
@@ -352,6 +480,9 @@ async def run_editorial_pipeline(
             db.commit()
             return {"status": submission.status}
 
+        active_stage = "precheck"
+        active_unit_keys = ["precheck"]
+        mark_task_failed_on_error = True
         if paper.precheck_result:
             precheck = PrecheckResult(**paper.precheck_result)
         else:
@@ -359,29 +490,20 @@ async def run_editorial_pipeline(
             submission.status = "prechecking"
             db.commit()
             processed = process_file(document.file_path)
-            try:
-                precheck = await run_precheck(
-                    providers[0], framework, processed, task.id, db
-                )
-            except Exception as exc:
-                set_work_status(
-                    db,
-                    task.id,
-                    "precheck",
-                    "failed",
-                    failure_detail=str(exc),
-                    commit=False,
-                )
-                task.status = "failed"
-                task.failure_stage = "precheck"
-                task.failure_detail = str(exc)
-                db.add(task)
-                db.commit()
-                raise
+            precheck_provider = _resolve_stage_provider(
+                "precheck",
+                auxiliary_models["precheck"],
+                provider_map,
+                _tracking_factory,
+            )
+            precheck = await run_precheck(
+                precheck_provider, framework, processed, task.id, db
+            )
             paper.precheck_status = precheck.status
             paper.precheck_result = precheck.model_dump()
             db.add(paper)
             db.commit()
+        mark_task_failed_on_error = False
         set_work_status(db, task.id, "precheck", "completed")
         if precheck.status == "reject" and not submission.precheck_override_reason:
             submission.status = "awaiting_precheck_confirmation"
@@ -389,14 +511,22 @@ async def run_editorial_pipeline(
             db.commit()
             return {"status": submission.status}
 
+        active_stage = "journal_fit"
+        active_unit_keys = ["journal_fit"]
         if submission.fit_result is None:
             set_work_status(db, task.id, "journal_fit", "running")
             submission.status = "journal_fit_check"
             db.commit()
+            fit_provider = _resolve_stage_provider(
+                "journal_fit",
+                auxiliary_models["journal_fit"],
+                provider_map,
+                _tracking_factory,
+            )
             fit = await evaluate_journal_fit(
                 db,
                 task_id=task.id,
-                provider=providers[0],
+                provider=fit_provider,
                 policy=policy,
                 anonymized_text=anonymized_text,
                 journal_name=journal.name if journal else unit.name,
@@ -415,12 +545,16 @@ async def run_editorial_pipeline(
             db.commit()
             return {"status": submission.status}
 
-        if (
-            task.status != "completed"
-            or not db.query(DimensionScore)
-            .filter_by(task_id=task.id, round_number=2)
-            .first()
-        ):
+        active_stage = "six_dimension"
+        active_unit_keys = []
+        if task.status == "completed":
+            if not _has_complete_six_dimension_results(
+                db, task, paper, framework, provider_names
+            ):
+                raise RuntimeError(
+                    "六维已完成任务缺少完整终轮评分、可靠性或综合汇总产物，已中止并交人工核查"
+                )
+        else:
             submission.status = "evaluating"
             db.commit()
             await run_evaluation_pipeline(
@@ -431,6 +565,8 @@ async def run_editorial_pipeline(
                 force_continue_after_precheck=bool(submission.precheck_override_reason),
             )
 
+        active_stage = "position_r1"
+        active_unit_keys = ["position_r1:model-1", "position_r1:model-2"]
         position = (
             db.query(PositionAssessment)
             .filter(
@@ -487,6 +623,8 @@ async def run_editorial_pipeline(
             )
         db.commit()
 
+        active_stage = "opinion_synthesis"
+        active_unit_keys = ["opinion-synthesis"]
         bands, means = _final_bands(db, task, policy)
         final_scores = (
             db.query(DimensionScore)
@@ -528,17 +666,17 @@ async def run_editorial_pipeline(
             set_work_status(db, task.id, "opinion-synthesis", "running")
             submission.status = "generating_opinions"
             db.commit()
-            synthesis_model_name = policy.opinion.get("synthesis_model")
-            synthesis_providers = (
-                _tracking_factory([synthesis_model_name])
-                if synthesis_model_name
-                else []
-            ) or providers
+            synthesis_provider = _resolve_stage_provider(
+                "opinion_synthesis",
+                auxiliary_models["opinion_synthesis"],
+                provider_map,
+                _tracking_factory,
+            )
             await generate_editorial_opinions(
                 db,
                 submission_id=submission.id,
                 task_id=task.id,
-                providers=synthesis_providers,
+                providers=[synthesis_provider],
                 policy=policy,
                 anonymized_text=anonymized_text,
                 evaluation_context=evaluation_context,
@@ -557,35 +695,52 @@ async def run_editorial_pipeline(
             rollout_state=unit.rollout_state,
             requires_expert_review=task.manual_review_requested,
         )
+        target_status = (
+            "expert_review" if task.manual_review_requested else "awaiting_editor"
+        )
         db.refresh(submission)
         if submission.status == "withdrawn":
             return {"status": "withdrawn"}
         submission.internal_candidate_decision = recommendation.candidate_decision
         submission.recommendation_state = recommendation.state
-        submission.status = (
-            "expert_review" if task.manual_review_requested else "awaiting_editor"
-        )
+        db.add(submission)
+        db.commit()
+
+        active_stage = "report"
+        active_unit_keys = ["report"]
+        if submission.current_report_version == 0:
+            set_work_status(db, task.id, "report", "running")
+            generate_editorial_report(
+                db,
+                submission.id,
+                submission_status_override=target_status,
+            )
+            set_work_status(db, task.id, "report", "completed")
+
+        db.refresh(submission)
+        if submission.status == "withdrawn":
+            return {"status": "withdrawn"}
+        submission.status = target_status
         _notify_responsible(db, submission, "editorial_review_ready")
         db.add(submission)
         db.commit()
-        if submission.current_report_version == 0:
-            set_work_status(db, task.id, "report", "running")
-            generate_editorial_report(db, submission.id)
-            set_work_status(db, task.id, "report", "completed")
         return {
             "status": submission.status,
             "recommendation_state": recommendation.state,
             "withheld_reasons": recommendation.withheld_reasons,
         }
-    except Exception:
-        db.refresh(submission)
-        if submission.status == "withdrawn":
+    except Exception as exc:
+        withdrawn = _record_stage_failure(
+            db,
+            task_id=task.id,
+            submission_id=submission.id,
+            unit_keys=active_unit_keys,
+            stage=active_stage,
+            exc=exc,
+            mark_task_failed=mark_task_failed_on_error,
+        )
+        if withdrawn:
             return {"status": "withdrawn"}
-        submission.status = "recovering"
-        submission.recommendation_state = "withheld"
-        _notify_responsible(db, submission, "editorial_review_failed")
-        db.add(submission)
-        db.commit()
         raise
     finally:
         # 在事件循环关闭前关闭本流水线创建的 provider 客户端（去重，

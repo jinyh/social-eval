@@ -62,6 +62,7 @@ def build_editorial_report(
     submission_id: str,
     *,
     report_version: int | None = None,
+    submission_status_override: str | None = None,
 ) -> dict:
     """构建不含原稿正文的编辑预审规范 JSON。"""
 
@@ -209,7 +210,7 @@ def build_editorial_report(
             "unit_id": submission.unit_id,
             "external_manuscript_id": submission.external_manuscript_id,
             "title": submission.title,
-            "status": submission.status,
+            "status": submission_status_override or submission.status,
             "responsible_editor_id": submission.responsible_editor_id,
         },
         "policy": {
@@ -318,7 +319,12 @@ def build_editorial_report(
     }
 
 
-def generate_editorial_report(db: Session, submission_id: str) -> tuple[int, dict]:
+def generate_editorial_report(
+    db: Session,
+    submission_id: str,
+    *,
+    submission_status_override: str | None = None,
+) -> tuple[int, dict]:
     """追加一版不可变 JSON 与 PDF，并更新当前报告版本指针。"""
 
     submission = db.get(EditorialSubmission, submission_id)
@@ -329,6 +335,7 @@ def generate_editorial_report(db: Session, submission_id: str) -> tuple[int, dic
         db,
         submission_id,
         report_version=version,
+        submission_status_override=submission_status_override,
     )
     directory = REPORT_ROOT / submission.id
     directory.mkdir(parents=True, exist_ok=True)

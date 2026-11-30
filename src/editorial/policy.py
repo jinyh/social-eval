@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 from sqlalchemy.orm import Session
 
+from src.core.config import settings
 from src.editorial.constants import EDITORIAL_POLICY_PATH
 from src.knowledge.registry import load_model_set
 from src.models.editorial import (
@@ -171,3 +172,32 @@ def resolve_submission_policy(
             raise ValueError("投稿绑定的期刊策略版本不存在")
         return policy_from_version(row)
     return load_editorial_policy(submission.policy_key)
+
+
+def resolve_editorial_auxiliary_models(policy: EditorialPolicy) -> dict[str, str]:
+    """解析编辑辅助阶段显式模型配置，解除对评分面板首模型的隐式耦合。
+
+    策略快照显式声明 ``opinion.synthesis_model`` 时严格遵循快照；
+    仅当快照中未指定时回退到平台默认 ``editorial_default_synthesis_model``。
+    """
+
+    explicit_synthesis = str(policy.opinion.get("synthesis_model") or "").strip()
+    return {
+        "precheck": settings.editorial_precheck_model.strip(),
+        "journal_fit": settings.editorial_journal_fit_model.strip(),
+        "opinion_synthesis": (
+            explicit_synthesis or settings.editorial_default_synthesis_model.strip()
+        ),
+    }
+
+
+def auxiliary_models_digest(mapping: dict[str, str]) -> str:
+    """返回编辑辅助模型解析映射的稳定 SHA-256 摘要，用于审计留痕。"""
+
+    payload = json.dumps(
+        mapping,
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()
