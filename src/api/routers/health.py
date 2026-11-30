@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, HTTPException, status
 from redis import Redis
 from sqlalchemy import func, text
@@ -8,16 +10,29 @@ from src.core.config import settings
 from src.core.database import get_db
 from src.core.storage import UPLOAD_ROOT
 from src.core.time import utc_now
-from src.models.editorial import EmailDelivery
+from src.models.editorial import EditorialSubmission, EmailDelivery
 from src.models.evaluation import EvaluationWorkUnit
 from src.models.user import User
 
 router = APIRouter()
 
+_ACTIVE_SUBMISSION_STATUSES = (
+    "queued",
+    "anonymizing",
+    "formal_check",
+    "prechecking",
+    "journal_fit_check",
+    "evaluating",
+    "generating_opinions",
+)
+
 
 @router.get("/health")
 def healthcheck() -> dict[str, str]:
-    return {"status": "ok", "service": "中国哲学社会科学自主知识创新（法学论文）AI辅助评价系统"}
+    return {
+        "status": "ok",
+        "service": "中国哲学社会科学自主知识创新（法学论文）AI辅助评价系统",
+    }
 
 
 def _redis() -> Redis:
@@ -91,9 +106,27 @@ def operations(
         queue_depth = int(_redis().llen("celery"))
     except Exception:
         pass
+    recovering_submissions = (
+        db.query(func.count(EditorialSubmission.id))
+        .filter(EditorialSubmission.status == "recovering")
+        .scalar()
+        or 0
+    )
+    stalled_cutoff = utc_now() - timedelta(minutes=45)
+    stalled_submissions = (
+        db.query(func.count(EditorialSubmission.id))
+        .filter(
+            EditorialSubmission.status.in_(_ACTIVE_SUBMISSION_STATUSES),
+            EditorialSubmission.updated_at < stalled_cutoff,
+        )
+        .scalar()
+        or 0
+    )
     return {
         "work_units": work_counts,
         "stalled_work_units": stale_count,
+        "recovering_submissions": int(recovering_submissions),
+        "stalled_submissions": int(stalled_submissions),
         "email_deliveries": email_counts,
         "queue_depth": queue_depth,
     }

@@ -228,6 +228,13 @@ def get_submission(
     )
 
 
+_OPINION_BLOCKED_STATUSES = {
+    "recovering",
+    "withdrawn",
+    "generating_opinions",
+}
+
+
 @router.get(
     "/submissions/{submission_id}/opinion",
     response_model=SubmitterOpinionResponse,
@@ -239,10 +246,12 @@ def get_submission_opinion(
 ) -> SubmitterOpinionResponse:
     """投稿人预审反馈：综合意见 + 修改建议。
 
-    纯预审模式，综合意见生成后即可见，不等编辑发布（release）。
+    纯预审模式，综合意见生成且稿件非中断/撤回状态时可见，不等编辑发布（release）。
     """
 
     submission = _owned_submission(db, current_user, submission_id)
+    if submission.status in _OPINION_BLOCKED_STATUSES:
+        return SubmitterOpinionResponse(ready=False)
     opinion = (
         db.query(EditorialOpinion)
         .filter(
