@@ -1,6 +1,6 @@
 # 编辑辅助预审设计文档索引
 
-> 当前基线：2026-07-26
+> 当前基线：2026-08-17
 >
 > 范围：法学期刊编辑辅助预审，以及与其衔接的投稿人注册、投稿、结果发布和撤稿流程。
 
@@ -17,7 +17,12 @@
 6. [编辑、专家与管理员操作手册 v1.1](operator-guide-v1.1.md)
 7. [业务全流程 v1.3](business-process-v1.3.md)
 8. [按角色划分的用户手册](../user-manuals/README.md)
-9. [底线检查框架线实施计划 v1.0](integrity-check-implementation-plan-v1.0.md)
+9. [底线检查需求与方案设计评议稿 v1.2](integrity-check-requirements-design-v1.2.md)
+   （当前讨论依据；D1–D5 未决定前不得进入代码）
+10. [底线检查框架线实施计划 v1.1](integrity-check-implementation-plan-v1.1.md)
+    （上一轮工程设想，保留追溯）
+11. [底线检查框架线实施计划 v1.0](integrity-check-implementation-plan-v1.0.md)
+    （历史保留）
 
 ## 已冻结边界
 
@@ -45,5 +50,7 @@
 3. 接入五轴、四模型分歧与一份智能综合摘要；
 4. 编辑工作台与管理员配置；
 5. 本地验证、云端预发布和按编辑单元启用。
-6. AI 滥用底线检查门禁（独立框架线，见
-   [实施计划 v1.0](integrity-check-implementation-plan-v1.0.md)，待执行）。
+6. 学术完整性底线检查（独立框架线，当前处于需求与方案讨论，见
+   [评议稿 v1.2](integrity-check-requirements-design-v1.2.md)；
+   [实施计划 v1.1](integrity-check-implementation-plan-v1.1.md) 和
+   [v1.0](integrity-check-implementation-plan-v1.0.md) 仅保留追溯）。

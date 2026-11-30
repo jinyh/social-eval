@@ -3,7 +3,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 PRE_REVIEW_DECISIONS = {
@@ -201,6 +201,18 @@ class EditorOpinionRequest(BaseModel):
 class JournalCreateRequest(BaseModel):
     code: str = Field(pattern=r"^[a-z0-9-]+$", max_length=80)
     name: str = Field(min_length=2, max_length=255)
+
+
+class EditorialNameUpdateRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+
+    model_config = ConfigDict(extra="forbid")
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def strip_name(cls, value: object) -> object:
+        """Validate the stored name after removing surrounding whitespace."""
+        return value.strip() if isinstance(value, str) else value
 
 
 class EditorialUnitCreateRequest(BaseModel):

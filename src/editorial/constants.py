@@ -22,6 +22,28 @@ INITIAL_EDITORIAL_UNITS = (
         "unit_name": "东方法学编辑部",
         "policy_key": "oriental-law-v1",
     },
+    {
+        "journal_code": "faxue",
+        "journal_code_aliases": ("law-science",),
+        "journal_name": "法学",
+        "unit_code": "default",
+        "unit_name": "法学编辑部",
+        "policy_key": "faxue-v1",
+    },
+    {
+        "journal_code": "shupl-law-review",
+        "journal_name": "上海政法学院学报（法治论丛）",
+        "unit_code": "default",
+        "unit_name": "上海政法学院学报编辑部",
+        "policy_key": "shupl-law-review-v1",
+    },
+    {
+        "journal_code": "political-science-and-law",
+        "journal_name": "政治与法律",
+        "unit_code": "default",
+        "unit_name": "政治与法律编辑部",
+        "policy_key": "political-science-and-law-v1",
+    },
 )
 
 EDITORIAL_POLICY_PATH = "configs/frameworks/editorial-law-v1.yaml"

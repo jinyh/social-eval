@@ -590,7 +590,7 @@ export async function requestSubmissionWithdrawal(
 }
 
 export async function listEditorialUnits(): Promise<EditorialUnit[]> {
-  if (isMockMode()) return mockEditorialUnits;
+  if (isMockMode()) return mockEditorialUnits.map((unit) => ({ ...unit }));
   const result = await apiFetch<{ items: EditorialUnit[] }>("/api/editorial/units");
   return result.items;
 }
@@ -912,6 +912,40 @@ export async function createJournal(
   return apiFetch<{ id: string }>("/api/admin/editorial/journals", {
     method: "POST",
     body: JSON.stringify({ code, name }),
+  });
+}
+
+export async function updateJournalName(
+  journalId: string,
+  name: string
+): Promise<{ id: string; code: string; name: string }> {
+  if (isMockMode()) {
+    const unit = mockEditorialUnits.find((item) => item.journal_id === journalId);
+    if (!unit) throw new Error("未找到期刊");
+    for (const item of mockEditorialUnits) {
+      if (item.journal_id === journalId) item.journal_name = name;
+    }
+    return { id: journalId, code: journalId.replace(/^journal-/, ""), name };
+  }
+  return apiFetch(`/api/admin/editorial/journals/${journalId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ name }),
+  });
+}
+
+export async function updateEditorialUnitName(
+  unitId: string,
+  name: string
+): Promise<EditorialUnit> {
+  if (isMockMode()) {
+    const unit = mockEditorialUnits.find((item) => item.id === unitId);
+    if (!unit) throw new Error("未找到编辑单元");
+    unit.name = name;
+    return { ...unit };
+  }
+  return apiFetch<EditorialUnit>(`/api/admin/editorial/units/${unitId}`, {
+    method: "PATCH",
+    body: JSON.stringify({ name }),
   });
 }
 

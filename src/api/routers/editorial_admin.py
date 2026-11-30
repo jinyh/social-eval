@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 import json
 import uuid
+from copy import deepcopy
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from sqlalchemy.exc import IntegrityError
@@ -10,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from src.api.auth.dependencies import require_roles
 from src.api.schemas.editorial import (
+    EditorialNameUpdateRequest,
     EditorialPolicyRollbackRequest,
     EditorialPolicyVersionRequest,
     EditorialUnitCreateRequest,
@@ -25,7 +27,10 @@ from src.api.schemas.editorial import (
 from src.core.audit import record_audit_log
 from src.core.database import get_db
 from src.core.time import utc_now
-from src.editorial.bootstrap import ensure_initial_editorial_units
+from src.editorial.bootstrap import (
+    AmbiguousInitialJournalError,
+    ensure_initial_editorial_units,
+)
 from src.editorial.policy import (
     build_policy_snapshot,
     deployed_policy_keys,
@@ -196,22 +201,44 @@ def _policy_snapshot_from_request(
         raise HTTPException(status_code=400, detail="基础策略版本不属于当前编辑单元")
     if payload.based_on_id and based_on is None:
         raise HTTPException(status_code=404, detail="未找到基础策略版本")
-    try:
-        load_model_set(payload.model_set_version)
-    except (KeyError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
     journal = db.get(Journal, unit.journal_id)
     profile = {
         "journal_name": journal.name if journal else unit.name,
         "unit_name": unit.name,
         **payload.profile.model_dump(),
     }
-    snapshot = build_policy_snapshot(
-        policy_key=unit.policy_key,
-        version=payload.version,
-        profile=profile,
-        model_set_version=payload.model_set_version,
-    )
+    if based_on is not None:
+        try:
+            base = policy_from_version(based_on)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=409, detail="基础策略快照无效") from exc
+        snapshot = (
+            json.loads(based_on.snapshot)
+            if isinstance(based_on.snapshot, str)
+            else deepcopy(based_on.snapshot)
+        )
+        snapshot.update(version=payload.version, profile=profile)
+        # 同名模型集也可能已变更；只有显式切换时才重新解析模型与协议。
+        if payload.model_set_version != base.model_set_version:
+            try:
+                model_set = load_model_set(payload.model_set_version)
+            except (KeyError, ValueError) as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+            snapshot.update(
+                provider_names=model_set["provider_names"],
+                model_set_version=model_set["name"],
+                review_protocol_version=model_set["review_protocol"],
+            )
+    else:
+        try:
+            snapshot = build_policy_snapshot(
+                policy_key=unit.policy_key,
+                version=payload.version,
+                profile=profile,
+                model_set_version=payload.model_set_version,
+            )
+        except (KeyError, ValueError) as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     return snapshot, based_on.id if based_on else None
 
 
@@ -594,7 +621,10 @@ def bootstrap_units(
     current_user: User = Depends(require_roles("admin")),
     db: Session = Depends(get_db),
 ) -> EditorialUnitListResponse:
-    units = ensure_initial_editorial_units(db)
+    try:
+        units = ensure_initial_editorial_units(db)
+    except AmbiguousInitialJournalError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     record_audit_log(
         db,
         actor_id=current_user.id,
@@ -632,6 +662,56 @@ def create_journal(
     return {"id": journal.id, "code": journal.code, "name": journal.name}
 
 
+@router.patch("/journals/{journal_id}")
+def update_journal_name(
+    journal_id: str,
+    payload: EditorialNameUpdateRequest,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Update a journal's display name without changing its identity or policy."""
+    journal = db.get(Journal, journal_id)
+    if journal is None:
+        raise HTTPException(status_code=404, detail="未找到期刊")
+    old_name = journal.name
+    journal.name = payload.name
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        object_type="journal",
+        object_id=journal.id,
+        action="update_journal_name",
+        result="success",
+        details={"old_name": old_name, "new_name": journal.name},
+    )
+    return {"id": journal.id, "code": journal.code, "name": journal.name}
+
+
+@router.patch("/units/{unit_id}", response_model=EditorialUnitResponse)
+def update_unit_name(
+    unit_id: str,
+    payload: EditorialNameUpdateRequest,
+    current_user: User = Depends(require_roles("admin")),
+    db: Session = Depends(get_db),
+) -> EditorialUnitResponse:
+    """Update an editorial unit's display name without changing its policy."""
+    unit = db.get(EditorialUnit, unit_id)
+    if unit is None:
+        raise HTTPException(status_code=404, detail="未找到编辑单元")
+    old_name = unit.name
+    unit.name = payload.name
+    record_audit_log(
+        db,
+        actor_id=current_user.id,
+        object_type="editorial_unit",
+        object_id=unit.id,
+        action="update_editorial_unit_name",
+        result="success",
+        details={"old_name": old_name, "new_name": unit.name},
+    )
+    return _response(db, unit)
+
+
 @router.post(
     "/units",
     response_model=EditorialUnitResponse,
@@ -659,13 +739,13 @@ def create_unit(
     db.add(unit)
     db.flush()
     profile = {
-        **policy.profile,
         "accepted_scope": [str(policy.profile["fit_focus"])],
         "excluded_scope": [],
         "column_positioning": [],
         "article_types": ["法学研究论文"],
         "target_readers": ["法学研究者与法律实务工作者"],
         "special_notes": "",
+        **policy.profile,
     }
     snapshot = build_policy_snapshot(
         policy_key=policy.key,

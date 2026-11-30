@@ -25,6 +25,8 @@ import {
   sendUserPasswordReset,
   startCandidateModelRun,
   updateEditorialPolicyVersion,
+  updateEditorialUnitName,
+  updateJournalName,
   updateUser,
 } from "@/lib/api";
 import type {
@@ -69,6 +71,14 @@ export function AdminWorkspace() {
   const [mobileNavigationOpen, setMobileNavigationOpen] = useState(false);
   const [message, setMessage] = useState("");
   const [units, setUnits] = useState<EditorialUnit[]>([]);
+  const [nameEdit, setNameEdit] = useState<{
+    kind: "journal" | "unit";
+    id: string;
+    hostUnitId: string;
+    value: string;
+    saving: boolean;
+    error: string;
+  } | null>(null);
   const [policies, setPolicies] = useState<string[]>([]);
   const [selectedUnitId, setSelectedUnitId] = useState("");
   const [selectedEditorId, setSelectedEditorId] = useState("");
@@ -341,6 +351,74 @@ export function AdminWorkspace() {
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "操作失败");
     }
+  };
+
+  const saveName = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!nameEdit || nameEdit.saving) return;
+    const name = nameEdit.value.trim();
+    if (name.length < 1 || name.length > 255) {
+      setNameEdit({ ...nameEdit, error: "名称须为 1–255 个字符。" });
+      return;
+    }
+    setNameEdit({ ...nameEdit, saving: true, error: "" });
+    try {
+      if (nameEdit.kind === "journal") {
+        await updateJournalName(nameEdit.id, name);
+      } else {
+        await updateEditorialUnitName(nameEdit.id, name);
+      }
+      await refresh();
+      setNameEdit(null);
+      setMessage(nameEdit.kind === "journal" ? "期刊名称已更新。" : "编辑部名称已更新。");
+    } catch (error) {
+      setNameEdit({
+        ...nameEdit,
+        saving: false,
+        error: error instanceof Error ? error.message : "修改名称失败，请重试。",
+      });
+    }
+  };
+
+  const nameAction = (
+    kind: "journal" | "unit",
+    id: string,
+    currentName: string,
+    hostUnitId: string
+  ) => {
+    const label = kind === "journal" ? "期刊" : "编辑部";
+    if (nameEdit?.kind !== kind || nameEdit.id !== id || nameEdit.hostUnitId !== hostUnitId) {
+      return (
+        <Button
+          type="button"
+          size="sm"
+          variant="secondary"
+          disabled={nameEdit?.saving}
+          onClick={() => setNameEdit({ kind, id, hostUnitId, value: currentName, saving: false, error: "" })}
+        >
+          修改{label}名称
+        </Button>
+      );
+    }
+    return (
+      <form className="flex flex-wrap items-center gap-2" onSubmit={saveName}>
+        <Input
+          aria-label={`新${label}名称`}
+          className="min-w-48 flex-1"
+          maxLength={255}
+          value={nameEdit.value}
+          disabled={nameEdit.saving}
+          onChange={(event) => setNameEdit({ ...nameEdit, value: event.target.value, error: "" })}
+        />
+        <Button type="submit" size="sm" disabled={nameEdit.saving || !nameEdit.value.trim()}>
+          {nameEdit.saving ? "提交中…" : "保存"}
+        </Button>
+        <Button type="button" size="sm" variant="secondary" disabled={nameEdit.saving} onClick={() => setNameEdit(null)}>
+          取消
+        </Button>
+        {nameEdit.error ? <p role="alert" className="w-full text-sm text-red-700">{nameEdit.error}</p> : null}
+      </form>
+    );
   };
 
   return (
@@ -940,6 +1018,7 @@ export function AdminWorkspace() {
             <CardTitle>期刊与编辑单元</CardTitle>
             <CardDescription>
               新增单元只能选择已部署策略，且一律从试运行开始。
+              名称修改不改变已冻结策略和历史报告；新策略草稿使用当前名称。
             </CardDescription>
           </CardHeader>
           <CardContent>
@@ -984,11 +1063,15 @@ export function AdminWorkspace() {
                   key={unit.id}
                   className="flex items-center justify-between rounded-xl border border-slate-200 p-3"
                 >
-                  <div>
-                    <p className="text-sm font-medium text-slate-950">{unit.name}</p>
+                  <div className="min-w-0 flex-1 space-y-2">
+                    <p className="text-sm font-medium text-slate-950">{unit.journal_name} · {unit.name}</p>
                     <p className="text-xs text-slate-500">
                       {unit.policy_key} · v{unit.policy_version}
                     </p>
+                    <div className="flex flex-wrap gap-2">
+                      {nameAction("journal", unit.journal_id, unit.journal_name, unit.id)}
+                      {nameAction("unit", unit.id, unit.name, unit.id)}
+                    </div>
                   </div>
                   <Badge variant={unit.rollout_state === "active" ? "success" : "warning"}>
                     {unit.rollout_state === "active" ? "正式启用" : "试运行"}
