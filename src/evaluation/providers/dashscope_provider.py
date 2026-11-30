@@ -64,6 +64,9 @@ class DashScopeProvider(BaseProvider):
             self._last_response_metadata = {
                 "finish_reason": getattr(choice, "finish_reason", None),
                 "completion_tokens": getattr(usage, "completion_tokens", None),
+                "actual_model": getattr(response, "model", None),
+                "request_id": getattr(response, "id", None),
+                "raw_content": content,
             }
             if not content:
                 raise ProviderCallError(self.model_name, "Empty response content")
