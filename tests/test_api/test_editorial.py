@@ -813,3 +813,29 @@ async def test_opinion_prompt_does_not_name_models_or_axes(
     for term in ("四模型", "五轴", "六维"):
         assert term not in captured[0]
     assert "评审意见、分歧与其他辅助材料" in captured[0]
+
+
+def test_policy_rollback_requires_signed_validation_run(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    """仅凭历史 activated_at 但无有效 unit_admin 签署验证记录时，禁止回滚到 active。"""
+
+    unit_id, _ = _bootstrap_and_add_editor(client, db_session)
+    versions = client.get(
+        f"/api/admin/editorial/units/{unit_id}/policy-versions"
+    ).json()["items"]
+    trial = next(version for version in versions if version["status"] == "trial")
+    row = db_session.get(EditorialPolicyVersion, trial["id"])
+    assert row is not None
+    row.status = "retired"
+    row.activated_at = datetime.utcnow()
+    db_session.add(row)
+    db_session.commit()
+
+    denied = client.post(
+        f"/api/admin/editorial/units/{unit_id}/policy-rollback",
+        json={"policy_version_id": row.id, "reason": "尝试绕过签署回滚"},
+    )
+    assert denied.status_code == 400
+    assert "签署" in denied.json()["detail"]

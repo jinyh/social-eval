@@ -858,6 +858,61 @@ def remove_member(
     return {"unit_id": unit_id, "user_id": user_id, "is_active": False}
 
 
+def _require_signed_validation_evidence(
+    db: Session,
+    *,
+    unit: EditorialUnit,
+    policy_version: EditorialPolicyVersion,
+    validation_run: ValidationRun | None,
+) -> ValidationRun:
+    """校验正式启用或回滚到 active 所需的不可伪造验证与单元负责人签署证据。"""
+
+    snapshot = policy_version.snapshot
+    if isinstance(snapshot, str):
+        snapshot = json.loads(snapshot)
+    if policy_snapshot_digest(snapshot) != policy_version.content_sha256:
+        raise HTTPException(
+            status_code=409,
+            detail="目标策略版本内容摘要校验失败，禁止启用或回滚",
+        )
+    if (
+        validation_run is None
+        or validation_run.status != "signed"
+        or validation_run.unit_id != unit.id
+        or validation_run.policy_version_id != policy_version.id
+        or validation_run.signer_membership_role != "unit_admin"
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="正式启用需要单元负责人签署的匹配验证记录",
+        )
+    if (
+        validation_run.sample_count <= 0
+        or len((validation_run.sample_manifest_sha256 or "").strip()) != 64
+        or validation_run.framework_version
+        != str(snapshot.get("framework_version", ""))
+        or validation_run.model_set_version
+        != str(snapshot.get("model_set_version", ""))
+    ):
+        raise HTTPException(
+            status_code=400,
+            detail="验证记录缺少合格样本清单摘要或与策略配置版本不匹配",
+        )
+    signer_membership = (
+        db.query(EditorialUnitMembership)
+        .filter(
+            EditorialUnitMembership.unit_id == unit.id,
+            EditorialUnitMembership.user_id == validation_run.signed_by,
+            EditorialUnitMembership.membership_role == "unit_admin",
+            EditorialUnitMembership.is_active.is_(True),
+        )
+        .first()
+    )
+    if signer_membership is None:
+        raise HTTPException(status_code=400, detail="签署人已不再是单元负责人")
+    return validation_run
+
+
 @router.post("/units/{unit_id}/rollout", response_model=EditorialUnitResponse)
 def set_rollout_state(
     unit_id: str,
@@ -888,29 +943,12 @@ def set_rollout_state(
                 status_code=400,
                 detail="正式启用需要当前编辑单元的试运行策略版本",
             )
-        if (
-            validation_run is None
-            or validation_run.status != "signed"
-            or validation_run.unit_id != unit.id
-            or validation_run.policy_version_id != policy_version.id
-            or validation_run.signer_membership_role != "unit_admin"
-        ):
-            raise HTTPException(
-                status_code=400,
-                detail="正式启用需要单元负责人签署的匹配验证记录",
-            )
-        signer_membership = (
-            db.query(EditorialUnitMembership)
-            .filter(
-                EditorialUnitMembership.unit_id == unit.id,
-                EditorialUnitMembership.user_id == validation_run.signed_by,
-                EditorialUnitMembership.membership_role == "unit_admin",
-                EditorialUnitMembership.is_active.is_(True),
-            )
-            .first()
+        _require_signed_validation_evidence(
+            db,
+            unit=unit,
+            policy_version=policy_version,
+            validation_run=validation_run,
         )
-        if signer_membership is None:
-            raise HTTPException(status_code=400, detail="签署人已不再是单元负责人")
         if unit.active_policy_version_id:
             old_active = db.get(
                 EditorialPolicyVersion,
@@ -987,6 +1025,22 @@ def rollback_policy_version(
         raise HTTPException(status_code=404, detail="未找到可回滚的策略版本")
     if target.status != "retired" or target.activated_at is None:
         raise HTTPException(status_code=409, detail="只能回滚到曾经正式启用的版本")
+    signed_run = (
+        db.query(ValidationRun)
+        .filter(
+            ValidationRun.unit_id == unit.id,
+            ValidationRun.policy_version_id == target.id,
+            ValidationRun.status == "signed",
+        )
+        .order_by(ValidationRun.signed_at.desc(), ValidationRun.created_at.desc())
+        .first()
+    )
+    validated_run = _require_signed_validation_evidence(
+        db,
+        unit=unit,
+        policy_version=target,
+        validation_run=signed_run,
+    )
     current = (
         db.get(EditorialPolicyVersion, unit.active_policy_version_id)
         if unit.active_policy_version_id
@@ -1011,7 +1065,11 @@ def rollback_policy_version(
         object_id=target.id,
         action="rollback_policy_version",
         result="active",
-        details={"unit_id": unit.id, "reason": payload.reason},
+        details={
+            "unit_id": unit.id,
+            "reason": payload.reason,
+            "validation_run_id": validated_run.id,
+        },
     )
     return _response(db, unit)
 

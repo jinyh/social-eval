@@ -408,3 +408,22 @@ uv lock --check
 均为 0。API/Worker 等服务 healthy，无需重建或重启。数据变更与审计同事务提交，未创建
 临时凭据。制品、备份与回退边界见
 [《法学》修正记录](../editorial/journal-profile-review-2026-09-24.md#法学策略标识修正2026-09-24)。
+
+## 2026-11-30 生产备份底座、编辑流水线容错修复与存量恢复推进
+
+- **Phase 0 备份与恢复演练通过**：
+  - 在 `social` 部署 OpenSSL CMS（RSA-4096 + AES-256-CBC，服务端仅持公钥、私钥独立托管于本机 Mac `../SocialEval-backups/keys/`）12 小时定时本地加密备份（`30 2,14 * * *`）与 5 分钟健康检查 cron（`*/5 * * * *`，备份新鲜度告警阈值收紧至 20h，早于 24h RPO）。
+  - 首次完整加密快照 `20261130T070143Z`（PostgreSQL 53.4MB + `/app/data` 16.8MB，Alembic `019`）与加密托管的 `.env.production` 均已拉取至本机仓库外 `../SocialEval-backups/social/` 并校验 SHA-256。
+  - 使用 **Mac 副本**解密并导入隔离临时 `postgres:16-alpine` 容器完成 `pg_restore --exit-on-error` 演练，7 张核心表（`users=34`、`editorial_units=6`、`editorial_policy_versions=14`、`editorial_submissions=51`、`evaluation_tasks=51`、`ai_call_logs=2034`、`reports=64`）与生产逐表完全一致。
+- **Phase 1 Git 三线拆分**：
+  - 保护快照留存于 `wip/snapshot-20261130`；`six-dimension-v3-qian` 离线实验拆分至 `exp/v3-qian-benchmark`；9/24 生产 7 文件补丁（7/7 SHA-256 核验一致）并入 `main`；本次生产加固与修复在 `release/p0-editorial-recovery` 完成，保留用户未跟踪目录（`2026Qian/`、`2026结项/`、`tests/validation-manifest.txt`）不动。
+- **Phase 2 代码修复与上线（已构建切换 `social` 的 `api`/`worker`，留存 `before-p0-recovery-20261130` 回滚标签）**：
+  - 辅助模型解耦：`precheck`、`journal_fit` 及空 `opinion.synthesis_model` 默认回退统一指向显式平台配置 `qwen3.7-max-2026-06-08`（不再隐式回退 `providers[0]` 即 `glm-5.2`，不修改已冻结快照）。
+  - `fit.py` / `opinions.py` / `ai_calls.py`：兼容 `reasons` 单字符串归一化、重试提示携带具体错误、`finish_reason=length` 仅允许一次有界短格式修复、契约校验失败在 `AICallLog` 准确记为 `failed` 并保留原始输出。
+  - `workflow.py` / `admin.py` / `submitter.py` / `health.py`：各阶段异常先 `db.rollback()` 再统一标记 `EvaluationWorkUnit=failed` 并触发症状级告警；修复 `completed` 任务缺失 R2 槽位完整性校验；报告先于就绪状态和邮件落库；管理员 `retry` 支持 `completed + recovering` 原子防双击断点续跑；投稿人直读意见接口屏蔽 `recovering`/`withdrawn`；`/api/health/operations` 增报 `recovering_submissions` 与 `stalled_submissions`。
+  - 后端 384+ 项测试、前端 31 项测试、Vite 构建、Ruff 与 `scripts/check_production_readiness.py` 全部通过；Worker 启动凭据探针通过，零 `Event loop is closed` 噪声。
+- **Phase 2 存量恢复进展与治理核查**：
+  - 10–11 月两篇卡 `opinion_synthesis` 稿件（`ef8c4220`、`896c6c91`）均已恢复完成：均由 `qwen3.7-max-2026-06-08` 一次性成功生成综合意见与报告 v1，转入 `awaiting_editor`，六维与五轴新增调用数为 **0**。
+  - 10–11 月 5 篇卡 `journal_fit` 稿件中的金丝雀 `4c685a8f` 已一次性通过 `journal_fit` 并进入六维评阅；其余 4 篇（`4571c2f3`、`31a94c0b`、`f38363a9`、`17c66c75`）待核验 `4c685a8f` 终态后放量恢复，并随后启用 `SOCIALEVAL_CHECK_STALLED=true`。
+  - 8/12 卡 `position_r1` 的 `f11e7988` 已只读查明为 8/15 修复前 `qwen3.7-max` 输出 `length` 截断导致，待编辑确认后仅重跑五轴；9/2–9/4 的 7 篇 `awaiting_anonymization_confirmation` 按原人工门禁交编辑逐篇核对，不得绕过。
+  - Phase 4 核查确认线上 `validation_runs=0` 且六刊 `unit_admin=0`；已加固 `set_rollout_state` 与 `policy-rollback` 均须校验有效签名验证记录，并在 `results/catalog.yaml` 正式将 `2026qian` 登记为校准与工程压测集。
