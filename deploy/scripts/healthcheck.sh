@@ -26,7 +26,8 @@ if [ ! -f "${backup_stamp}" ]; then
 fi
 now="$(date +%s)"
 modified="$(stat -c %Y "${backup_stamp}")"
-if [ $((now - modified)) -gt 93600 ]; then
-  echo "最近成功备份已经超过 26 小时" >&2
+max_backup_age="${SOCIALEVAL_MAX_BACKUP_AGE_SECONDS:-72000}"
+if [ $((now - modified)) -gt "${max_backup_age}" ]; then
+  echo "最近成功备份已经超过 $((max_backup_age / 3600)) 小时" >&2
   exit 1
 fi
