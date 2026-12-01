@@ -839,3 +839,68 @@ def test_policy_rollback_requires_signed_validation_run(
     )
     assert denied.status_code == 400
     assert "签署" in denied.json()["detail"]
+
+
+def test_rollout_and_rollback_reject_non_final_validation_run(
+    client: TestClient,
+    db_session: Session,
+) -> None:
+    """已签署但 validation_type 非 final_validation（如 calibration）不得放行启用或回滚。"""
+
+    unit_id, _ = _bootstrap_and_add_editor(client, db_session)
+    versions = client.get(
+        f"/api/admin/editorial/units/{unit_id}/policy-versions"
+    ).json()["items"]
+    trial = next(version for version in versions if version["status"] == "trial")
+
+    created = client.post(
+        "/api/admin/editorial/validation-runs",
+        json={
+            "unit_id": unit_id,
+            "validation_type": "calibration",
+            "framework_version": trial["framework_version"],
+            "model_set_version": trial["model_set_version"],
+            "policy_version_id": trial["id"],
+            "sample_manifest_sha256": "b" * 64,
+            "sample_count": 20,
+            "metrics": {"conclusion": "仅校准集测试"},
+        },
+    )
+    assert created.status_code == 201
+    cal_id = created.json()["id"]
+
+    client.cookies.clear()
+    _login(client, "editor-one@example.com")
+    signed = client.post(
+        f"/api/editorial/validation-runs/{cal_id}/decision",
+        json={"approved": True, "reason": "校准阶段签字"},
+    )
+    assert signed.status_code == 200
+
+    client.cookies.clear()
+    _login(client, "admin-editorial@example.com")
+    denied_rollout = client.post(
+        f"/api/admin/editorial/units/{unit_id}/rollout",
+        json={
+            "rollout_state": "active",
+            "reason": "尝试用校准记录启用",
+            "validation_run_id": cal_id,
+            "policy_version_id": trial["id"],
+        },
+    )
+    assert denied_rollout.status_code == 400
+    assert "最终验证" in denied_rollout.json()["detail"]
+
+    row = db_session.get(EditorialPolicyVersion, trial["id"])
+    assert row is not None
+    row.status = "retired"
+    row.activated_at = datetime.utcnow()
+    db_session.add(row)
+    db_session.commit()
+
+    denied_rollback = client.post(
+        f"/api/admin/editorial/units/{unit_id}/policy-rollback",
+        json={"policy_version_id": row.id, "reason": "尝试用校准记录回滚"},
+    )
+    assert denied_rollback.status_code == 400
+    assert "最终验证" in denied_rollback.json()["detail"]

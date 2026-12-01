@@ -878,13 +878,14 @@ def _require_signed_validation_evidence(
     if (
         validation_run is None
         or validation_run.status != "signed"
+        or validation_run.validation_type != "final_validation"
         or validation_run.unit_id != unit.id
         or validation_run.policy_version_id != policy_version.id
         or validation_run.signer_membership_role != "unit_admin"
     ):
         raise HTTPException(
             status_code=400,
-            detail="正式启用需要单元负责人签署的匹配验证记录",
+            detail="正式启用需要单元负责人签署的匹配最终验证记录",
         )
     if (
         validation_run.sample_count <= 0
@@ -1031,6 +1032,7 @@ def rollback_policy_version(
             ValidationRun.unit_id == unit.id,
             ValidationRun.policy_version_id == target.id,
             ValidationRun.status == "signed",
+            ValidationRun.validation_type == "final_validation",
         )
         .order_by(ValidationRun.signed_at.desc(), ValidationRun.created_at.desc())
         .first()
