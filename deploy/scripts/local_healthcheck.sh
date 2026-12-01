@@ -8,6 +8,7 @@ BACKUP_ROOT="${SOCIALEVAL_BACKUP_ROOT:-/home/jinyh/socialeval-backups}"
 MAX_BACKUP_AGE_SECONDS="${SOCIALEVAL_MAX_BACKUP_AGE_SECONDS:-72000}"
 ALERT_THROTTLE_SECONDS="${SOCIALEVAL_ALERT_THROTTLE_SECONDS:-3600}"
 CHECK_STALLED="${SOCIALEVAL_CHECK_STALLED:-false}"
+IGNORED_RECOVERING_IDS="${SOCIALEVAL_IGNORED_RECOVERING_IDS:-}"
 STATE_DIR="${BACKUP_ROOT}/health-state"
 mkdir -p "${STATE_DIR}"
 
@@ -78,7 +79,9 @@ fi
 
 # 5. Optional operational stall/recovering check (enabled after Phase 2 recovery)
 if [ "${CHECK_STALLED}" = "true" ]; then
-  stalled_out="$(docker compose --env-file "${ENV_FILE}" -f docker-compose.prod.yml exec -T api python -c "
+  stalled_out="$(docker compose --env-file "${ENV_FILE}" -f docker-compose.prod.yml exec -T \
+    -e "SOCIALEVAL_IGNORED_RECOVERING_IDS=${IGNORED_RECOVERING_IDS}" api python -c "
+import os
 from datetime import timedelta
 from sqlalchemy import text
 from src.core.database import SessionLocal
@@ -86,9 +89,11 @@ from src.core.time import utc_now
 db = SessionLocal()
 try:
     cutoff = utc_now() - timedelta(minutes=45)
-    stalled_wu = db.execute(text(\"SELECT count(*) FROM evaluation_work_units WHERE status='running' AND heartbeat_at < :c\"), {'c': cutoff}).scalar() or 0
+    stalled_wu = db.execute(text(\"SELECT count(*) FROM evaluation_work_units WHERE status='running' AND COALESCE(heartbeat_at, started_at, created_at) < :c\"), {'c': cutoff}).scalar() or 0
     stalled_sub = db.execute(text(\"SELECT count(*) FROM editorial_submissions WHERE status IN ('queued','anonymizing','prechecking','journal_fit_check','evaluating','generating_opinions') AND updated_at < :c\"), {'c': cutoff}).scalar() or 0
-    rec_sub = db.execute(text(\"SELECT count(*) FROM editorial_submissions WHERE status='recovering' AND updated_at >= '2026-10-01'\")).scalar() or 0
+    ignored = [x.strip() for x in os.environ.get('SOCIALEVAL_IGNORED_RECOVERING_IDS', '').split(',') if x.strip()]
+    rec_ids = [r[0] for r in db.execute(text(\"SELECT id FROM editorial_submissions WHERE status='recovering'\")).fetchall()]
+    rec_sub = sum(1 for sid in rec_ids if sid not in ignored)
     print(f'{stalled_wu},{stalled_sub},{rec_sub}')
 finally:
     db.close()
