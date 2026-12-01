@@ -422,8 +422,10 @@ uv lock --check
   - `fit.py` / `opinions.py` / `ai_calls.py`：兼容 `reasons` 单字符串归一化、重试提示携带具体错误、`finish_reason=length` 仅允许一次有界短格式修复、契约校验失败在 `AICallLog` 准确记为 `failed` 并保留原始输出。
   - `workflow.py` / `admin.py` / `submitter.py` / `health.py`：各阶段异常先 `db.rollback()` 再统一标记 `EvaluationWorkUnit=failed` 并触发症状级告警；修复 `completed` 任务缺失 R2 槽位完整性校验；报告先于就绪状态和邮件落库；管理员 `retry` 支持 `completed + recovering` 原子防双击断点续跑；投稿人直读意见接口屏蔽 `recovering`/`withdrawn`；`/api/health/operations` 增报 `recovering_submissions` 与 `stalled_submissions`。
   - 后端 384+ 项测试、前端 31 项测试、Vite 构建、Ruff 与 `scripts/check_production_readiness.py` 全部通过；Worker 启动凭据探针通过，零 `Event loop is closed` 噪声。
-- **Phase 2 存量恢复进展与治理核查**：
-  - 10–11 月两篇卡 `opinion_synthesis` 稿件（`ef8c4220`、`896c6c91`）均已恢复完成：均由 `qwen3.7-max-2026-06-08` 一次性成功生成综合意见与报告 v1，转入 `awaiting_editor`，六维与五轴新增调用数为 **0**。
-  - 10–11 月 5 篇卡 `journal_fit` 稿件中的金丝雀 `4c685a8f` 已一次性通过 `journal_fit` 并进入六维评阅；其余 4 篇（`4571c2f3`、`31a94c0b`、`f38363a9`、`17c66c75`）待核验 `4c685a8f` 终态后放量恢复，并随后启用 `SOCIALEVAL_CHECK_STALLED=true`。
-  - 8/12 卡 `position_r1` 的 `f11e7988` 已只读查明为 8/15 修复前 `qwen3.7-max` 输出 `length` 截断导致，待编辑确认后仅重跑五轴；9/2–9/4 的 7 篇 `awaiting_anonymization_confirmation` 按原人工门禁交编辑逐篇核对，不得绕过。
+- **Phase 2–3 存量恢复全部闭环与治理核查**：
+  - 10–11 月全部 **7/7** 篇 `recovering` 稿件均已恢复完成并落库报告 v1（JSON+PDF），全部由 `qwen3.7-max-2026-06-08` 一次性通过 `journal_fit` / `opinion_synthesis`：
+    - 2 篇卡 `opinion_synthesis`（交大法学 `ef8c4220`、`896c6c91`）：均转入 `awaiting_editor`，**六维与五轴新增调用数为 0**。
+    - 5 篇卡 `journal_fit`（学术月刊 `4c685a8f`、`4571c2f3`；交大法学 `31a94c0b`、`f38363a9`、`17c66c75`）：均 62/62 工作单元终态（`4c685a8f` 转 `expert_review`，其余 4 篇转 `awaiting_editor`）。
+  - 已将 8/12 历史稿件 `f11e7988`（`position_r1`）滞留的 2 条僵尸 `running` 工作单元准确回填为 `failed`（原因为 8/15 修复前 `qwen3.7-max` 输出 `length` 截断），待编辑确认后仅重跑五轴；9/2–9/4 的 7 篇 `awaiting_anonymization_confirmation` 按原人工门禁交编辑逐篇核对，不得绕过。
+  - 已在 `social` 启用 `SOCIALEVAL_CHECK_STALLED=true` 5 分钟停滞与异常告警，并核验 `stalled_work_units=0`、`stalled_submissions=0`、10 月以来 `recovering=0`。
   - Phase 4 核查确认线上 `validation_runs=0` 且六刊 `unit_admin=0`；已加固 `set_rollout_state` 与 `policy-rollback` 均须校验有效签名验证记录，并在 `results/catalog.yaml` 正式将 `2026qian` 登记为校准与工程压测集。
